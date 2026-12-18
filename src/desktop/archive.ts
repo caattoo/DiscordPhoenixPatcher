@@ -1,4 +1,5 @@
 import { patchPhoenixHost } from "../native/host.ts";
+import { patchKrispHostCheck } from "../native/krisp.ts";
 import { type Bytes, text } from "../shared/binary.ts";
 import type { Progress } from "../shared/progress.ts";
 import { compressFile, type Entry, pack, storeFile } from "../shared/zip.ts";
@@ -10,6 +11,10 @@ const executables = {
     osx: ["Discord Development.app/Contents/MacOS/Discord Development", "Discord Phoenix.app/Contents/MacOS/Discord"],
     win: ["DiscordDevelopment.exe", "Discord.exe"]
 };
+
+// The Krisp host check lives in the Windows media engine, so its patch is Windows-only.
+const mediaCore = "discord_media_core.dll";
+const patchedMediaCores = new Set(["win"]);
 
 const hostAbi = {
     x64: "x86_64",
@@ -148,17 +153,29 @@ export async function* desktopFiles(
             names.add(name);
 
             let file: ReadableStream<Bytes>;
-            if (executablePaths.includes(name)) {
+            if (executablePaths.includes(name) || (name === mediaCore && patchedMediaCores.has(platform))) {
                 onProgress?.({ status: `Patching ${name}`, completed: start, total });
                 const bytes = await input.readBytes(size);
-                patchPhoenixHost(bytes, hostAbi[arch]);
-                if (experiments) {
-                    onProgress?.({ status: "Patching Experiments settings…", completed: start, total });
+                if (executablePaths.includes(name)) {
+                    patchPhoenixHost(bytes, hostAbi[arch]);
+                    if (experiments) {
+                        onProgress?.({ status: "Patching Experiments settings…", completed: start, total });
+                        try {
+                            patchExperimentSettings(bytes);
+                        } catch (error) {
+                            const reason = error instanceof Error ? error.message : String(error);
+                            onWarning?.(`Could not enable Experiments in ${name}. ${reason}`);
+                        }
+                    }
+                }
+                if (name === mediaCore) {
+                    // Without this the media engine disables Krisp because the patched
+                    // host executable no longer passes its Authenticode check.
                     try {
-                        patchExperimentSettings(bytes);
+                        patchKrispHostCheck(bytes);
                     } catch (error) {
                         const reason = error instanceof Error ? error.message : String(error);
-                        onWarning?.(`Could not enable Experiments in ${name}. ${reason}`);
+                        onWarning?.(`Could not enable Krisp in ${name}. ${reason}`);
                     }
                 }
                 let position = 0;
